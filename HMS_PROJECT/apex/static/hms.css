@@ -280,3 +280,46 @@ a { color: #0b6e99; }
 @media screen and (max-width:520px) {
   .hms-bed-map .a-CardView-items { grid-template-columns:minmax(0,1fr); }
 }
+
+/* Page 41: tint the entire bed card by its exact database status. */
+.hms-bed-map .a-CardView-item.hms-bed-status-available,
+.hms-bed-map .a-CardView-item.hms-bed-status-available .a-CardView,
+.hms-bed-map .a-CardView.hms-bed-status-available { background:#e8f5e9 !important; border-color:#a5d6a7 !important; }
+.hms-bed-map .a-CardView-item.hms-bed-status-available { border-left:4px solid #2e7d32 !important; }
+.hms-bed-map .a-CardView-item.hms-bed-status-available .a-CardView-badge,
+.hms-bed-map .a-CardView.hms-bed-status-available .a-CardView-badge { background:#c8e6c9 !important; border-color:#81c784 !important; color:#1b5e20 !important; }
+
+.hms-bed-map .a-CardView-item.hms-bed-status-occupied,
+.hms-bed-map .a-CardView-item.hms-bed-status-occupied .a-CardView,
+.hms-bed-map .a-CardView.hms-bed-status-occupied { background:#ffebee !important; border-color:#ef9a9a !important; }
+.hms-bed-map .a-CardView-item.hms-bed-status-occupied { border-left:4px solid #c62828 !important; }
+.hms-bed-map .a-CardView-item.hms-bed-status-occupied .a-CardView-badge,
+.hms-bed-map .a-CardView.hms-bed-status-occupied .a-CardView-badge { background:#ffcdd2 !important; border-color:#e57373 !important; color:#b71c1c !important; }
+
+.hms-bed-map .a-CardView-item.hms-bed-status-reserved,
+.hms-bed-map .a-CardView-item.hms-bed-status-reserved .a-CardView,
+.hms-bed-map .a-CardView.hms-bed-status-reserved { background:#fff8e1 !important; border-color:#ffe082 !important; }
+.hms-bed-map .a-CardView-item.hms-bed-status-reserved { border-left:4px solid #f9a825 !important; }
+.hms-bed-map .a-CardView-item.hms-bed-status-reserved .a-CardView-badge,
+.hms-bed-map .a-CardView.hms-bed-status-reserved .a-CardView-badge { background:#ffecb3 !important; border-color:#ffd54f !important; color:#7f4f00 !important; }
+
+.hms-bed-map .a-CardView-item.hms-bed-status-cleaning,
+.hms-bed-map .a-CardView-item.hms-bed-status-cleaning .a-CardView,
+.hms-bed-map .a-CardView.hms-bed-status-cleaning { background:#e3f2fd !important; border-color:#90caf9 !important; }
+.hms-bed-map .a-CardView-item.hms-bed-status-cleaning { border-left:4px solid #1976d2 !important; }
+.hms-bed-map .a-CardView-item.hms-bed-status-cleaning .a-CardView-badge,
+.hms-bed-map .a-CardView.hms-bed-status-cleaning .a-CardView-badge { background:#bbdefb !important; border-color:#64b5f6 !important; color:#0d47a1 !important; }
+
+.hms-bed-map .a-CardView-item.hms-bed-status-maintenance,
+.hms-bed-map .a-CardView-item.hms-bed-status-maintenance .a-CardView,
+.hms-bed-map .a-CardView.hms-bed-status-maintenance { background:#ede7f6 !important; border-color:#b39ddb !important; }
+.hms-bed-map .a-CardView-item.hms-bed-status-maintenance { border-left:4px solid #5e35b1 !important; }
+.hms-bed-map .a-CardView-item.hms-bed-status-maintenance .a-CardView-badge,
+.hms-bed-map .a-CardView.hms-bed-status-maintenance .a-CardView-badge { background:#d1c4e9 !important; border-color:#9575cd !important; color:#4527a0 !important; }
+
+.hms-bed-map .a-CardView-item.hms-bed-status-unknown,
+.hms-bed-map .a-CardView-item.hms-bed-status-unknown .a-CardView,
+.hms-bed-map .a-CardView.hms-bed-status-unknown { background:#eceff1 !important; border-color:#b0bec5 !important; }
+.hms-bed-map .a-CardView-item.hms-bed-status-unknown { border-left:4px solid #607d8b !important; }
+.hms-bed-map .a-CardView-item.hms-bed-status-unknown .a-CardView-badge,
+.hms-bed-map .a-CardView.hms-bed-status-unknown .a-CardView-badge { background:#cfd8dc !important; border-color:#90a4ae !important; color:#37474f !important; }
