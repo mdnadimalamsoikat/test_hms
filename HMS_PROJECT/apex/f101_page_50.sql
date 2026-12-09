@@ -429,7 +429,6 @@ wwv_flow_imp_page.create_report_region(
 ,p_template=>4072358936313175081
 ,p_display_sequence=>20
 ,p_region_css_classes=>'hms-lab-screen hms-wide'
-,p_plug_new_grid_row=>false
 ,p_region_template_options=>'#DEFAULT#:t-Region--scrollBody'
 ,p_component_template_options=>'#DEFAULT#:t-Report--altRowsDefault:t-Report--rowHighlight'
 ,p_grid_column_span=>8
