@@ -19,10 +19,16 @@ CREATE OR REPLACE PACKAGE PKG_LAB AS
         p_ref_doctor   IN NUMBER   DEFAULT NULL,
         p_priority     IN VARCHAR2 DEFAULT 'ROUTINE',
         p_notes        IN VARCHAR2 DEFAULT NULL,
-        p_order_no     OUT VARCHAR2
+        p_order_no     OUT VARCHAR2,
+        p_collection_at IN TIMESTAMP DEFAULT SYSTIMESTAMP
     ) RETURN NUMBER;
 
-    PROCEDURE add_test (p_order_id IN NUMBER, p_service_id IN NUMBER, p_discount IN NUMBER DEFAULT 0);
+    PROCEDURE add_test (
+        p_order_id IN NUMBER,
+        p_service_id IN NUMBER,
+        p_discount IN NUMBER DEFAULT 0,
+        p_quantity IN NUMBER DEFAULT 1
+    );
     -- Apex shuttle theke "12:15:18" string dile ek sathe sob test
     PROCEDURE add_tests (p_order_id IN NUMBER, p_service_ids IN VARCHAR2);
 
@@ -65,16 +71,17 @@ CREATE OR REPLACE PACKAGE BODY PKG_LAB AS
         p_branch_id IN NUMBER, p_patient_id IN NUMBER, p_source IN VARCHAR2 DEFAULT 'OPD',
         p_opd_visit_id IN NUMBER DEFAULT NULL, p_admission_id IN NUMBER DEFAULT NULL,
         p_ref_doctor IN NUMBER DEFAULT NULL, p_priority IN VARCHAR2 DEFAULT 'ROUTINE',
-        p_notes IN VARCHAR2 DEFAULT NULL, p_order_no OUT VARCHAR2
+        p_notes IN VARCHAR2 DEFAULT NULL, p_order_no OUT VARCHAR2,
+        p_collection_at IN TIMESTAMP DEFAULT SYSTIMESTAMP
     ) RETURN NUMBER IS
         l_id NUMBER;
     BEGIN
         p_order_no := FN_GET_NEXT_NO(p_branch_id, 'LAB_ORDER');
         INSERT INTO HMS_INVESTIGATION_ORDER
                (ORDER_NO, BRANCH_ID, PATIENT_ID, OPD_VISIT_ID, ADMISSION_ID, ORDER_SOURCE,
-                REFERRED_DOCTOR_ID, PRIORITY, CLINICAL_NOTES)
+                REFERRED_DOCTOR_ID, PRIORITY, CLINICAL_NOTES, REQUESTED_COLLECTION_AT)
         VALUES (p_order_no, p_branch_id, p_patient_id, p_opd_visit_id, p_admission_id, p_source,
-                p_ref_doctor, p_priority, p_notes)
+                p_ref_doctor, p_priority, p_notes, NVL(p_collection_at, SYSTIMESTAMP))
         RETURNING ORDER_ID INTO l_id;
         RETURN l_id;
     EXCEPTION WHEN OTHERS THEN
@@ -83,14 +90,25 @@ CREATE OR REPLACE PACKAGE BODY PKG_LAB AS
     END create_order;
 
     ----------------------------------------------------------------------------
-    PROCEDURE add_test (p_order_id IN NUMBER, p_service_id IN NUMBER, p_discount IN NUMBER DEFAULT 0) IS
+    PROCEDURE add_test (
+        p_order_id IN NUMBER,
+        p_service_id IN NUMBER,
+        p_discount IN NUMBER DEFAULT 0,
+        p_quantity IN NUMBER DEFAULT 1
+    ) IS
         l_ord  HMS_INVESTIGATION_ORDER%ROWTYPE;
         l_svc  HMS_SERVICE_MASTER%ROWTYPE;
-        l_rate            NUMBER;
+        l_rate             NUMBER;
+        l_quantity         NUMBER := NVL(p_quantity, 1);
+        l_charge           NUMBER;
         l_patient_category HMS_PATIENT.PATIENT_CATEGORY%TYPE;
-        l_bill            NUMBER;
-        l_dtl             NUMBER;
+        l_bill             NUMBER;
+        l_dtl              NUMBER;
     BEGIN
+        IF l_quantity < 1 OR l_quantity > 999 OR l_quantity <> TRUNC(l_quantity) THEN
+            RAISE_APPLICATION_ERROR(-20402, 'Lab test quantity must be a whole number between 1 and 999.');
+        END IF;
+
         SELECT * INTO l_ord FROM HMS_INVESTIGATION_ORDER WHERE ORDER_ID = p_order_id;
         SELECT * INTO l_svc FROM HMS_SERVICE_MASTER  WHERE SERVICE_ID = p_service_id;
         SELECT NVL(PATIENT_CATEGORY, 'GENERAL')
@@ -106,10 +124,13 @@ CREATE OR REPLACE PACKAGE BODY PKG_LAB AS
                       l_patient_category,
                       CASE WHEN l_ord.PRIORITY = 'STAT' OR l_ord.ORDER_SOURCE = 'EMERGENCY'
                            THEN 'Y' ELSE 'N' END);
+        l_charge := ROUND(l_rate * l_quantity, 2);
 
         INSERT INTO HMS_INVESTIGATION_ORDER_DTL
-               (ORDER_ID, SERVICE_ID, SERVICE_NAME, CHARGE_AMOUNT, DISCOUNT_AMOUNT, NET_AMOUNT)
-        VALUES (p_order_id, p_service_id, l_svc.SERVICE_NAME, l_rate, NVL(p_discount,0), l_rate - NVL(p_discount,0))
+               (ORDER_ID, SERVICE_ID, SERVICE_NAME, QUANTITY,
+                CHARGE_AMOUNT, DISCOUNT_AMOUNT, NET_AMOUNT)
+        VALUES (p_order_id, p_service_id, l_svc.SERVICE_NAME, l_quantity,
+                l_charge, NVL(p_discount,0), l_charge - NVL(p_discount,0))
         RETURNING ORDER_DTL_ID INTO l_dtl;
 
         -- IPD hole IPD running bill e, na hole LAB bill e
@@ -124,7 +145,7 @@ CREATE OR REPLACE PACKAGE BODY PKG_LAB AS
                 UPDATE HMS_BILLING SET REMARKS = l_ord.ORDER_NO WHERE BILL_ID = l_bill;
             END;
         END IF;
-        PKG_BILLING.add_bill_item(l_bill, p_service_id, l_svc.SERVICE_NAME, 1, l_rate, NVL(p_discount,0),
+        PKG_BILLING.add_bill_item(l_bill, p_service_id, l_svc.SERVICE_NAME, l_quantity, l_rate, NVL(p_discount,0),
                                   l_ord.REFERRED_DOCTOR_ID, 'LAB', l_dtl);
         refresh_order(p_order_id);
     EXCEPTION WHEN OTHERS THEN
@@ -142,8 +163,9 @@ CREATE OR REPLACE PACKAGE BODY PKG_LAB AS
 
     ----------------------------------------------------------------------------
     FUNCTION collect_sample (p_order_dtl_id IN NUMBER, p_sample_type IN VARCHAR2 DEFAULT NULL) RETURN VARCHAR2 IS
-        l_no     VARCHAR2(30);
-        l_order  NUMBER;
+        l_no       VARCHAR2(30);
+        l_sample_id NUMBER;
+        l_order    NUMBER;
         l_branch NUMBER;
         l_type       VARCHAR2(50);
         l_container  HMS_SERVICE_MASTER.SAMPLE_CONTAINER_TYPE%TYPE;
@@ -156,10 +178,18 @@ CREATE OR REPLACE PACKAGE BODY PKG_LAB AS
           JOIN HMS_SERVICE_MASTER s      ON s.SERVICE_ID = d.SERVICE_ID
          WHERE d.ORDER_DTL_ID = p_order_dtl_id;
 
-        l_no := FN_GET_NEXT_NO(l_branch, 'SAMPLE');
-        INSERT INTO HMS_LAB_SAMPLE (SAMPLE_NO, ORDER_ID, ORDER_DTL_ID, SAMPLE_TYPE, CONTAINER_TYPE,
+        -- The printable barcode is a VARCHAR2 built from a cached sequence and
+        -- a short random suffix. Sequence values stay unique without a table lock;
+        -- the random portion also makes labels harder to guess or mistype.
+        l_sample_id := SEQ_LAB_SAMPLE.NEXTVAL;
+        l_no := 'LB' || TO_CHAR(SYSDATE, 'YYMMDD') || '-'
+             || LPAD(TO_CHAR(l_sample_id), 8, '0') || '-'
+             || DBMS_RANDOM.STRING('X', 4);
+
+        INSERT INTO HMS_LAB_SAMPLE (SAMPLE_ID, SAMPLE_NO, ORDER_ID, ORDER_DTL_ID, SAMPLE_TYPE, CONTAINER_TYPE,
                                     COLLECTED_BY, COLLECTION_TIME, SAMPLE_STATUS)
-        VALUES (l_no, l_order, p_order_dtl_id, l_type, l_container, l_emp, SYSTIMESTAMP, 'COLLECTED');
+        VALUES (l_sample_id, l_no, l_order, p_order_dtl_id, l_type, l_container,
+                l_emp, SYSTIMESTAMP, 'COLLECTED');
 
         UPDATE HMS_INVESTIGATION_ORDER_DTL SET ITEM_STATUS = 'SAMPLE_COLLECTED'
          WHERE ORDER_DTL_ID = p_order_dtl_id AND ITEM_STATUS = 'ORDERED';
