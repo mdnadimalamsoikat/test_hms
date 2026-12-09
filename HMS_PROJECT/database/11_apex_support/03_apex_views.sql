@@ -31,8 +31,14 @@ SELECT i.ITEM_NAME || NVL2(i.STRENGTH, ' ' || i.STRENGTH, NULL)
 CREATE OR REPLACE VIEW VW_BED_MAP AS
 SELECT w.BRANCH_ID, w.WARD_ID, w.WARD_NAME, w.WARD_TYPE, w.FLOOR_NO,
        b.BED_ID, b.BED_NO, b.BED_TYPE, b.DAILY_CHARGE, b.BED_STATUS,
-       CASE b.BED_STATUS WHEN 'AVAILABLE' THEN 'u-success' WHEN 'OCCUPIED' THEN 'u-danger'
-                         WHEN 'RESERVED'  THEN 'u-warning' ELSE 'u-color-7' END AS STATUS_CSS,
+       CASE b.BED_STATUS
+         WHEN 'AVAILABLE'   THEN 'hms-bed-status-available'
+         WHEN 'OCCUPIED'    THEN 'hms-bed-status-occupied'
+         WHEN 'RESERVED'    THEN 'hms-bed-status-reserved'
+         WHEN 'CLEANING'    THEN 'hms-bed-status-cleaning'
+         WHEN 'MAINTENANCE' THEN 'hms-bed-status-maintenance'
+         ELSE 'hms-bed-status-unknown'
+       END AS STATUS_CSS,
        a.ADMISSION_ID, a.ADMISSION_NO, a.ADMISSION_DATE,
        p.MRN, TRIM(p.FIRST_NAME || ' ' || p.LAST_NAME) AS PATIENT_NAME
   FROM HMS_BED b
