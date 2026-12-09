@@ -29,12 +29,48 @@ Blank 50 ▸ Authorization AUTH_LAB_ADD.
 
 | Region | Span | Items |
 |---|---|---|
-| Patient | 12 | P50_PATIENT_ID (Popup, Required) + info (DA like page 20) · P50_ADMISSION_ID (Select: patient's current admission, cascading; Display Null "OPD / Walk-in") |
+| Patient | 12 | P50_PATIENT_ID (Popup, Required) + patient info · P50_IPD_STATUS (Display Only: active admission / OPD) · P50_ADMISSION_ID (Hidden; auto-set on patient selection) |
 | Test Picker | 8 | P50_TEST_PICK **Popup LOV**, search by code/name; selecting a result auto-adds it to `P50_LAB_CART`. No category filter. |
-| Order Info | 4 | P50_SOURCE (Radio `OPD,IPD,EMERGENCY,EXTERNAL`; default via DA: IPD if admission), P50_PRIORITY (pill ROUTINE/URGENT/STAT), P50_DOCTOR_ID (Popup VW_LOV_DOCTOR, "Referred by"), P50_NOTES (Textarea) |
+| Order Info | 4 | P50_SOURCE (Radio `OPD,IPD,EMERGENCY,EXTERNAL`; auto `IPD` for a current admission, otherwise `OPD`; Emergency/External manual only when not admitted), P50_PRIORITY (pill ROUTINE/URGENT/STAT), P50_DOCTOR_ID (Popup VW_LOV_DOCTOR, "Referred by"), P50_NOTES (Textarea) |
 | Test Basket | 12 | Start New Row = Yes; Classic Report Static ID `test_cart`, full width under the picker; each row has a Remove link. |
 | Basket Summary | 12 | Classic Report Static ID `cart_summary`; shows test count and gross estimate. Add a Confirmed **Clear Basket** action. |
 | Hidden | — | P50_ORDER_ID, P50_ORDER_NO, P50_BILL_ID |
+
+### Auto-detect current IPD admission when patient is selected
+`P50_ADMISSION_ID` is Hidden (not a manual Select List); `P50_IPD_STATUS` is Display Only. Create a Dynamic Action on `P50_PATIENT_ID` → Event **Change** → True Action **Execute Server-side Code**. Items to Submit: `P50_PATIENT_ID`. Items to Return: `P50_ADMISSION_ID,P50_SOURCE,P50_IPD_STATUS`.
+
+```plsql
+DECLARE
+    l_count        PLS_INTEGER;
+    l_admission_id HMS_IPD_ADMISSION.ADMISSION_ID%TYPE;
+    l_branch_id    HMS_IPD_ADMISSION.BRANCH_ID%TYPE;
+BEGIN
+    :P50_ADMISSION_ID := NULL;
+    :P50_SOURCE := 'OPD';
+    :P50_IPD_STATUS := 'No active admission — OPD';
+
+    IF :P50_PATIENT_ID IS NOT NULL THEN
+        SELECT COUNT(*), MAX(ADMISSION_ID), MAX(BRANCH_ID)
+          INTO l_count, l_admission_id, l_branch_id
+          FROM HMS_IPD_ADMISSION
+         WHERE PATIENT_ID = TO_NUMBER(:P50_PATIENT_ID)
+           AND IS_ACTIVE = 'Y'
+           AND ADMISSION_STATUS IN ('ADMITTED', 'DISCHARGE_INITIATED');
+
+        IF l_count > 1 THEN
+            RAISE_APPLICATION_ERROR(-20057, 'Multiple current admissions found. Ask IPD staff to resolve the duplicate admission records.');
+        ELSIF l_count = 1 THEN
+            IF l_branch_id <> :G_BRANCH_ID THEN
+                RAISE_APPLICATION_ERROR(-20058, 'This patient is admitted at another branch. Switch to that branch before ordering IPD tests.');
+            END IF;
+            :P50_ADMISSION_ID := TO_CHAR(l_admission_id);
+            :P50_SOURCE := 'IPD';
+            :P50_IPD_STATUS := 'IPD — active admission';
+        END IF;
+    END IF;
+END;
+```
+The active-admission statuses are `ADMITTED` and `DISCHARGE_INITIATED`. So selecting an admitted patient automatically sets Source = `IPD` and binds the admission; a non-admitted patient defaults to `OPD`. Emergency/External can be chosen for a non-admitted patient. Place Order must reject an IPD order without the matching active admission, or a non-IPD order while an active admission exists. Do **not** auto-clear a non-empty basket when changing patients; the cart ownership check must continue to block mixed-patient orders.
 
 `P50_TEST_PICK` Popup LOV settings: Display As **Modal Dialog**, Manual Entry **No**, Search as You Type **Yes**, Fetch on Search **Yes**, Search Match Type **Contains**, Minimum Characters `2`. No Cascading LOV Parent Items. LOV SQL (category/code/name are searchable; return value is SERVICE_ID):
 ```sql
@@ -191,14 +227,38 @@ END;
 Then refresh `test_cart` and `cart_summary`. To change a test, Remove it and choose the replacement from `P50_TEST_PICK`; rates are recalculated, not manually edited.
 
 ### Place Order process
+Keep the admission/source check server-side as well as in the selection Dynamic Action, so stale or tampered item values cannot route an inpatient order to the OPD bill.
 ```plsql
 DECLARE
-    l_no             VARCHAR2(30);
-    l_count          NUMBER;
-    l_other_patient  NUMBER;
+    l_no                 VARCHAR2(30);
+    l_count              NUMBER;
+    l_other_patient      NUMBER;
+    l_ipd_count          PLS_INTEGER;
+    l_ipd_admission_id   HMS_IPD_ADMISSION.ADMISSION_ID%TYPE;
+    l_ipd_branch_id      HMS_IPD_ADMISSION.BRANCH_ID%TYPE;
 BEGIN
     IF :P50_PATIENT_ID IS NULL THEN
         RAISE_APPLICATION_ERROR(-20054, 'Select a patient first.');
+    END IF;
+
+    SELECT COUNT(*), MAX(ADMISSION_ID), MAX(BRANCH_ID)
+      INTO l_ipd_count, l_ipd_admission_id, l_ipd_branch_id
+      FROM HMS_IPD_ADMISSION
+     WHERE PATIENT_ID = TO_NUMBER(:P50_PATIENT_ID)
+       AND IS_ACTIVE = 'Y'
+       AND ADMISSION_STATUS IN ('ADMITTED', 'DISCHARGE_INITIATED');
+
+    IF l_ipd_count > 1 THEN
+        RAISE_APPLICATION_ERROR(-20057, 'Multiple current admissions found. Ask IPD staff to resolve the duplicate admission records.');
+    ELSIF l_ipd_count = 1 THEN
+        IF l_ipd_branch_id <> :G_BRANCH_ID THEN
+            RAISE_APPLICATION_ERROR(-20058, 'This patient is admitted at another branch. Switch to that branch before ordering IPD tests.');
+        ELSIF :P50_SOURCE <> 'IPD'
+           OR NVL(TO_NUMBER(:P50_ADMISSION_ID), -1) <> l_ipd_admission_id THEN
+            RAISE_APPLICATION_ERROR(-20059, 'Patient has an active IPD admission. Reselect the patient to load it and keep Source = IPD.');
+        END IF;
+    ELSIF :P50_SOURCE = 'IPD' OR :P50_ADMISSION_ID IS NOT NULL THEN
+        RAISE_APPLICATION_ERROR(-20060, 'No active IPD admission exists for this patient. Reselect the patient and choose OPD, Emergency, or External.');
     END IF;
 
     SELECT COUNT(*) INTO l_count
