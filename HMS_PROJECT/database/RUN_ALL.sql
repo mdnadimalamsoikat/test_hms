@@ -33,6 +33,7 @@ PROMPT [STEP 2/9] Tables (module by module)
 @@02_tables/06_opd_tables.sql
 @@02_tables/07_ipd_tables.sql
 @@02_tables/08_lab_tables.sql
+@@11_apex_support/16_lab_collection_requirements.sql
 @@02_tables/09_radiology_tables.sql
 @@02_tables/10_pharmacy_tables.sql
 @@02_tables/11_ot_tables.sql

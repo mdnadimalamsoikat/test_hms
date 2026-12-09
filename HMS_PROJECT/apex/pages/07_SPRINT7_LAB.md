@@ -3,9 +3,12 @@
 🎯 **Ei sprint e ki hobe:** Lab test order → sample → result → verify → report.
 
 ## Shuru-r age (check)
+- [ ] Existing DB: run `11_apex_support/16_lab_collection_requirements.sql` before compiling the updated `02_pkg_lab.sql`; fresh `RUN_ALL.sql` now includes the column
+- [ ] Configure `SAMPLE_TYPE` and `SAMPLE_CONTAINER_TYPE` for sample-required services from the lab-approved SOP/kit instructions
 - [ ] DB: `02_pkg_lab.sql`, `03_apex_views.sql` run
 - [ ] Sprint 3: Lab service + test parameter + reference range
 - [ ] Sprint 5 (lab bill)
+- [ ] Optional catalog expansion: `database/08_master_data/07_seed_common_lab_tests.sql` (names only; no prices/clinical ranges; inserted services start inactive until configured)
 
 **Build order:** 50 → 51 → 511 → 54 → 52 → 53
 
@@ -19,30 +22,238 @@ Package: `PKG_LAB` (11_apex_support/02_pkg_lab.sql). Item status: ORDERED → SA
 ---
 ## PAGE 50 — Lab Order Entry
 Blank 50 ▸ Authorization AUTH_LAB_ADD.
+
+**Workflow decision (important): one patient = one order header, and that order can contain many lab tests.** Use a searchable single-value Popup LOV `P50_TEST_PICK` plus a session-scoped APEX Collection `P50_LAB_CART` as the temporary basket. Selecting a test automatically adds it to the basket below; staff can remove a wrong choice before submitting. No order or bill is written until **Place Order**. The display label includes category, service code, and test name, so operators search by the prescription/test name instead of guessing a department. Each basket row becomes one `HMS_INVESTIGATION_ORDER_DTL` line. Ten waiting patients means ten separate carts/orders, never ten patients mixed into one.
+
+**Current scope boundary:** Page 50 and Pages 51–53 currently implement the lab sample/result workflow. The database has RADIOLOGY service categories and a radiology table, but the checked-in `PKG_LAB` does not create radiology worklist rows and Page 51 treats pending lines as sample-collection work. So keep Page 50's selector limited to `CATEGORY_TYPE='LAB'` for now. X-Ray/USG/CT/ECG/Echo need their own scheduling/performance/report workflow before they are offered here; do not send them through the lab sample queue just because they appear in the service catalogue.
+
 | Region | Span | Items |
 |---|---|---|
 | Patient | 12 | P50_PATIENT_ID (Popup, Required) + info (DA like page 20) · P50_ADMISSION_ID (Select: patient's current admission, cascading; Display Null "OPD / Walk-in") |
-| Tests | 8 | P50_TESTS **Shuttle** (height 12) · P50_CATEGORY (Select filter: `SELECT CATEGORY_NAME d, CATEGORY_ID r FROM HMS_SERVICE_CATEGORY WHERE CATEGORY_TYPE IN ('LAB','RADIOLOGY')`) — shuttle cascading parent P50_CATEGORY: `SELECT D,R FROM VW_LOV_SERVICE WHERE REPORTING_SECTION IS NOT NULL AND (:P50_CATEGORY IS NULL OR CATEGORY_ID=:P50_CATEGORY) ORDER BY D` |
-| Order Info | 4 | P50_SOURCE (Radio `OPD,IPD,EMERGENCY,EXTERNAL`; default via DA: IPD if admission), P50_PRIORITY (pill ROUTINE/URGENT/STAT), P50_DOCTOR_ID (Popup VW_LOV_DOCTOR, "Referred by"), P50_NOTES (Textarea), P50_TOTAL (Display) |
-DA **Total**: Change P50_TESTS → Server code (submit P50_TESTS, return P50_TOTAL):
-```plsql
-SELECT NVL(SUM(BASE_CHARGE),0) INTO :P50_TOTAL FROM HMS_SERVICE_MASTER
- WHERE SERVICE_ID IN (SELECT TO_NUMBER(COLUMN_VALUE) FROM TABLE(APEX_STRING.SPLIT(:P50_TESTS,':')));
+| Test Picker | 8 | P50_TEST_PICK **Popup LOV**, search by code/name; selecting a result auto-adds it to `P50_LAB_CART`. No category filter. |
+| Order Info | 4 | P50_SOURCE (Radio `OPD,IPD,EMERGENCY,EXTERNAL`; default via DA: IPD if admission), P50_PRIORITY (pill ROUTINE/URGENT/STAT), P50_DOCTOR_ID (Popup VW_LOV_DOCTOR, "Referred by"), P50_NOTES (Textarea) |
+| Test Basket | 12 | Start New Row = Yes; Classic Report Static ID `test_cart`, full width under the picker; each row has a Remove link. |
+| Basket Summary | 12 | Classic Report Static ID `cart_summary`; shows test count and gross estimate. Add a Confirmed **Clear Basket** action. |
+| Hidden | — | P50_ORDER_ID, P50_ORDER_NO, P50_BILL_ID |
+
+`P50_TEST_PICK` Popup LOV settings: Display As **Modal Dialog**, Manual Entry **No**, Search as You Type **Yes**, Fetch on Search **Yes**, Search Match Type **Contains**, Minimum Characters `2`. No Cascading LOV Parent Items. LOV SQL (category/code/name are searchable; return value is SERVICE_ID):
+```sql
+SELECT c.CATEGORY_NAME || ' - ' || s.SERVICE_CODE || ' - ' || s.SERVICE_NAME AS D,
+       s.SERVICE_ID AS R
+  FROM HMS_SERVICE_MASTER s
+  JOIN HMS_SERVICE_CATEGORY c ON c.CATEGORY_ID = s.CATEGORY_ID
+ WHERE s.IS_ACTIVE = 'Y'
+   AND c.IS_ACTIVE = 'Y'
+   AND s.REPORTING_SECTION IS NOT NULL
+   AND c.CATEGORY_TYPE = 'LAB'
+ ORDER BY c.DISPLAY_ORDER, s.SERVICE_NAME
 ```
-Button CREATE (`Place Order`, Hot, fa-flask) → Process:
+
+### Auto-add selected LOV value to the basket
+Create a Dynamic Action: Event **Change** on `P50_TEST_PICK` → True Action **Execute Server-side Code**. Items to Submit: `P50_TEST_PICK,P50_PATIENT_ID`; Items to Return: `P50_TEST_PICK` (the code clears the picker after adding). Then add True Actions **Refresh** for `test_cart` and `cart_summary`.
 ```plsql
-DECLARE l_no VARCHAR2(30);
+DECLARE
+    l_valid          NUMBER;
+    l_duplicate      NUMBER;
+    l_other_patient  NUMBER;
 BEGIN
-  :P50_ORDER_ID := PKG_LAB.create_order(:G_BRANCH_ID, :P50_PATIENT_ID, :P50_SOURCE, NULL, :P50_ADMISSION_ID,
-                                        :P50_DOCTOR_ID, :P50_PRIORITY, :P50_NOTES, l_no);
-  PKG_LAB.add_tests(:P50_ORDER_ID, :P50_TESTS);
-  :P50_ORDER_NO := l_no;
-  IF :P50_ADMISSION_ID IS NULL THEN
-     SELECT MAX(BILL_ID) INTO :P50_BILL_ID FROM HMS_BILLING WHERE BILL_TYPE='LAB' AND REMARKS=l_no;
-  END IF;
+    IF :P50_TEST_PICK IS NOT NULL THEN
+        IF :P50_PATIENT_ID IS NULL THEN
+            RAISE_APPLICATION_ERROR(-20051, 'Select the patient before adding tests.');
+        END IF;
+
+        SELECT COUNT(*)
+          INTO l_valid
+          FROM HMS_SERVICE_MASTER s
+          JOIN HMS_SERVICE_CATEGORY c ON c.CATEGORY_ID = s.CATEGORY_ID
+         WHERE s.SERVICE_ID = TO_NUMBER(:P50_TEST_PICK)
+           AND s.IS_ACTIVE = 'Y'
+           AND c.IS_ACTIVE = 'Y'
+           AND s.REPORTING_SECTION IS NOT NULL
+           AND c.CATEGORY_TYPE = 'LAB';
+        IF l_valid = 0 THEN
+            RAISE_APPLICATION_ERROR(-20052, 'This is not an active lab test.');
+        END IF;
+
+        IF NOT APEX_COLLECTION.COLLECTION_EXISTS('P50_LAB_CART') THEN
+            APEX_COLLECTION.CREATE_COLLECTION('P50_LAB_CART');
+        END IF;
+
+        SELECT COUNT(*)
+          INTO l_other_patient
+          FROM APEX_COLLECTIONS
+         WHERE COLLECTION_NAME = 'P50_LAB_CART'
+           AND NVL(C002, '#') <> TO_CHAR(:P50_PATIENT_ID);
+        IF l_other_patient > 0 THEN
+            RAISE_APPLICATION_ERROR(-20053, 'Basket belongs to another patient. Clear it before changing patient.');
+        END IF;
+
+        SELECT COUNT(*)
+          INTO l_duplicate
+          FROM APEX_COLLECTIONS
+         WHERE COLLECTION_NAME = 'P50_LAB_CART'
+           AND C001 = TO_CHAR(:P50_TEST_PICK);
+        IF l_duplicate = 0 THEN
+            APEX_COLLECTION.ADD_MEMBER(
+                p_collection_name => 'P50_LAB_CART',
+                p_c001 => TO_CHAR(:P50_TEST_PICK),
+                p_c002 => TO_CHAR(:P50_PATIENT_ID));
+        END IF;
+        :P50_TEST_PICK := NULL;
+    END IF;
 END;
 ```
-Validation: P50_TESTS not null. Branch: OPD → Page 71 (`P71_BILL_ID=&P50_BILL_ID.`) payment; IPD → Page 43.
+`C001` stores SERVICE_ID; `C002` stores the patient ID so tests from different patients cannot be mixed. Selecting a duplicate is ignored rather than billed twice.
+
+### Basket region — Classic Report (Static ID `test_cart`)
+```sql
+SELECT c.SEQ_ID AS REMOVE_ID,
+       p.MRN AS CART_MRN,
+       CASE WHEN TO_NUMBER(c.C002) = :P50_PATIENT_ID THEN 'Current patient'
+            ELSE 'Different patient — clear basket' END AS CART_OWNER_STATUS,
+       cat.CATEGORY_NAME,
+       s.SERVICE_CODE,
+       s.SERVICE_NAME,
+       CASE WHEN s.SAMPLE_REQUIRED = 'Y' THEN NVL(s.SAMPLE_TYPE, 'Specimen setup needed')
+            ELSE 'No specimen' END AS SPECIMEN,
+       CASE WHEN s.SAMPLE_REQUIRED = 'Y' THEN NVL(s.SAMPLE_CONTAINER_TYPE, 'Tube setup needed')
+            ELSE 'N/A' END AS TUBE,
+       s.TURN_AROUND_TIME AS TAT,
+       FN_GET_SERVICE_RATE(
+           s.SERVICE_ID, :G_BRANCH_ID, NVL(p.PATIENT_CATEGORY, 'GENERAL'),
+           CASE WHEN :P50_PRIORITY = 'STAT' OR :P50_SOURCE = 'EMERGENCY'
+                THEN 'Y' ELSE 'N' END) AS UNIT_RATE
+  FROM APEX_COLLECTIONS c
+  JOIN HMS_SERVICE_MASTER s ON s.SERVICE_ID = TO_NUMBER(c.C001)
+  JOIN HMS_SERVICE_CATEGORY cat ON cat.CATEGORY_ID = s.CATEGORY_ID
+  JOIN HMS_PATIENT p ON p.PATIENT_ID = TO_NUMBER(c.C002)
+ WHERE c.COLLECTION_NAME = 'P50_LAB_CART'
+ ORDER BY c.SEQ_ID
+```
+Set Page Items to Submit: `P50_PATIENT_ID,P50_SOURCE,P50_PRIORITY`. On `REMOVE_ID`, set Link Text = `Remove` and Target = `javascript:removeLabCartItem(#REMOVE_ID#);`.
+
+### Basket summary (Classic Report, Static ID `cart_summary`)
+```sql
+SELECT COUNT(*) AS TEST_COUNT,
+       NVL(SUM(FN_GET_SERVICE_RATE(
+           s.SERVICE_ID, :G_BRANCH_ID, NVL(p.PATIENT_CATEGORY, 'GENERAL'),
+           CASE WHEN :P50_PRIORITY = 'STAT' OR :P50_SOURCE = 'EMERGENCY'
+                THEN 'Y' ELSE 'N' END)), 0) AS GROSS_ESTIMATE
+  FROM APEX_COLLECTIONS c
+  JOIN HMS_SERVICE_MASTER s ON s.SERVICE_ID = TO_NUMBER(c.C001)
+  JOIN HMS_PATIENT p ON p.PATIENT_ID = TO_NUMBER(c.C002)
+ WHERE c.COLLECTION_NAME = 'P50_LAB_CART'
+```
+Set Page Items to Submit: `P50_SOURCE,P50_PRIORITY`. Refresh both basket regions after adding/removing a test or changing patient/source/priority. The cart-owner column warns if the selected patient differs from the patient already in the basket.
+
+### Remove / clear before Place Order
+Page-level JavaScript:
+```javascript
+function removeLabCartItem(seqId) {
+  apex.message.confirm('Remove this test from the basket?', function (ok) {
+    if (!ok) return;
+    apex.server.process('REMOVE_LAB_CART', { x01: seqId }, {
+      dataType: 'json',
+      success: function () {
+        apex.region('test_cart').refresh();
+        apex.region('cart_summary').refresh();
+      }
+    });
+  });
+}
+```
+Create Page 50 Ajax Callback `REMOVE_LAB_CART`:
+```plsql
+DECLARE
+    l_seq_id NUMBER := TO_NUMBER(APEX_APPLICATION.G_X01);
+    l_exists NUMBER;
+BEGIN
+    SELECT COUNT(*) INTO l_exists
+      FROM APEX_COLLECTIONS
+     WHERE COLLECTION_NAME = 'P50_LAB_CART'
+       AND SEQ_ID = l_seq_id;
+    IF l_exists = 1 THEN
+        APEX_COLLECTION.DELETE_MEMBER('P50_LAB_CART', l_seq_id);
+    END IF;
+    APEX_JSON.OPEN_OBJECT;
+    APEX_JSON.WRITE('ok', 'Y');
+    APEX_JSON.CLOSE_OBJECT;
+END;
+```
+Add a Confirmed **Clear Basket** button. Its Dynamic Action → Execute Server-side Code:
+```plsql
+BEGIN
+    IF APEX_COLLECTION.COLLECTION_EXISTS('P50_LAB_CART') THEN
+        APEX_COLLECTION.TRUNCATE_COLLECTION('P50_LAB_CART');
+    END IF;
+END;
+```
+Then refresh `test_cart` and `cart_summary`. To change a test, Remove it and choose the replacement from `P50_TEST_PICK`; rates are recalculated, not manually edited.
+
+### Place Order process
+```plsql
+DECLARE
+    l_no             VARCHAR2(30);
+    l_count          NUMBER;
+    l_other_patient  NUMBER;
+BEGIN
+    IF :P50_PATIENT_ID IS NULL THEN
+        RAISE_APPLICATION_ERROR(-20054, 'Select a patient first.');
+    END IF;
+
+    SELECT COUNT(*) INTO l_count
+      FROM APEX_COLLECTIONS
+     WHERE COLLECTION_NAME = 'P50_LAB_CART';
+    IF l_count = 0 THEN
+        RAISE_APPLICATION_ERROR(-20055, 'Add at least one test to the basket.');
+    END IF;
+
+    SELECT COUNT(*) INTO l_other_patient
+      FROM APEX_COLLECTIONS
+     WHERE COLLECTION_NAME = 'P50_LAB_CART'
+       AND NVL(C002, '#') <> TO_CHAR(:P50_PATIENT_ID);
+    IF l_other_patient > 0 THEN
+        RAISE_APPLICATION_ERROR(-20056, 'Basket belongs to another patient. Clear it first.');
+    END IF;
+
+    :P50_ORDER_ID := PKG_LAB.create_order(
+        :G_BRANCH_ID, :P50_PATIENT_ID, :P50_SOURCE, NULL, :P50_ADMISSION_ID,
+        :P50_DOCTOR_ID, :P50_PRIORITY, :P50_NOTES, l_no);
+
+    FOR r IN (
+        SELECT TO_NUMBER(C001) AS SERVICE_ID
+          FROM APEX_COLLECTIONS
+         WHERE COLLECTION_NAME = 'P50_LAB_CART'
+         ORDER BY SEQ_ID
+    ) LOOP
+        PKG_LAB.add_test(:P50_ORDER_ID, r.SERVICE_ID);
+    END LOOP;
+
+    :P50_ORDER_NO := l_no;
+    IF :P50_ADMISSION_ID IS NULL THEN
+        SELECT MAX(BILL_ID) INTO :P50_BILL_ID
+          FROM HMS_BILLING
+         WHERE BILL_TYPE = 'LAB' AND REMARKS = l_no;
+    END IF;
+    APEX_COLLECTION.TRUNCATE_COLLECTION('P50_LAB_CART');
+END;
+```
+Button **Place Order** validation: `P50_PATIENT_ID` required; basket must contain at least one test. Branch: OPD/Emergency/External → Page 71 (`P71_BILL_ID=&P50_BILL_ID.`); IPD → Page 43.
+
+**Tube/specimen behavior:** after running `16_lab_collection_requirements.sql` on an existing DB and entering the lab-approved `SAMPLE_TYPE` + `SAMPLE_CONTAINER_TYPE` on each service (Page 921), the basket displays the specimen and expected tube automatically. The updated `PKG_LAB.collect_sample` also copies that configured container into `HMS_LAB_SAMPLE.CONTAINER_TYPE`. The tube is collection metadata, not another test/bill line unless the centre's tariff explicitly charges for it. Do not guess tube colors or requirements; use the lab SOP/kit instructions. One limitation remains: collection currently creates a sample row per test detail. If several tests share one physical tube, grouping them under one sample/barcode needs a separate sample-to-test mapping and package change.
+
+**Busy reception flow:** select patient → search a test by code/name in Popup LOV → selected test appears in basket → repeat for all prescribed lab tests → review each line, estimate, and specimen setup → Remove/reselect any mistake → Place Order and handle that patient's bill → clear/new basket for the next patient. One order per patient.
+### Tariff and discount boundaries
+- The selected-test preview, gross estimate, and `PKG_LAB.add_test` use `FN_GET_SERVICE_RATE`: active branch + patient-category tariff for today's effective date, otherwise the service's base/emergency charge. The estimate is **gross before discount**.
+- `HMS_SERVICE_CHARGE.DISCOUNT_PERCENT` exists in the schema, but the checked-in rate function and lab-order package do not apply it. Do not show or promise it as an automatic discount yet. The lab order passes zero item discount to billing; Page 71's existing billing guide has item and header discount controls.
+- Page 71 places item discount entry under `AUTH_BILLING_ADD`; header discount is under `AUTH_BILLING_APPROVE` with reason. In this repository, `PKG_BILLING.apply_discount` checks for a reason/approver value and caps the amount at gross, but it does not itself prove the approver has the permission or enforce the seeded `MAX_DISCOUNT_PCT` threshold. If policy requires approval for *every* line discount, add a server-side authorization check before production.
+- `PATIENT_CATEGORY='CORPORATE'` can select a generic corporate tariff row. The checked-in flow does not resolve an employer-specific contract or automatically consume `HMS_INSURANCE_COMPANY.DISCOUNT_PERCENT`; keep agreed company rates/coverage separate until that billing integration is built. `P50_DOCTOR_ID` is only the referring doctor—doctor commission is not a patient discount.
+
+**Suggested Bangladesh-oriented workflow (hospital SOP/contract decides; this is not a national fixed-percentage rule):**
+1. Maintain the approved BDT tariff by service, branch and effective date. Use a department-wide discount only when the written schedule truly covers every service in that department; otherwise configure the individual service/item.
+2. Record an ad-hoc patient discount on the bill line/header with a reason. Separate who requests it from who approves it; the billing/admin approver should be authorized in APEX and that permission should be checked server-side.
+3. Keep the doctor as referrer/requester, not the discount authority by default. Any doctor-specific commission belongs in the commission workflow, not as a patient-price reduction.
+4. For a corporate client, use a generic `CORPORATE` category only when the same terms apply to all such patients. For client-specific rates, use the signed contract and identify the actual company/coverage; the current lab flow does not implement that mapping yet.
 
 ---
 ## PAGE 51 — Sample Collection

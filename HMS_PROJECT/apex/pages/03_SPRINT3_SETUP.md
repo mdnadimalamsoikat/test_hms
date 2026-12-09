@@ -93,7 +93,7 @@ IR + Form, table `HMS_SERVICE_MASTER`, 921 width 960.
 - DEPT_ID VW_LOV_DEPARTMENT · BASE_CHARGE / EMERGENCY_CHARGE Number (Format `999G999G990D00`)
 - Y/N columns (TAX_APPLICABLE, SAMPLE_REQUIRED, IS_PACKAGE, IS_OUTSOURCED, CONSENT_REQUIRED, DOCTOR_COMMISSION_APPLICABLE) → **Switch**
 - REPORTING_SECTION Select Static `Hematology,Biochemistry,Microbiology,Serology,Histopathology,Radiology,Cardiology`
-- SAMPLE_TYPE Select `Blood,Urine,Stool,Sputum,Swab,Tissue` · Server-side? Client **[DA]** show only when SAMPLE_REQUIRED = Y (Show/Hide)
+- SAMPLE_TYPE Select `Blood,Urine,Stool,Sputum,Swab,Tissue` + SAMPLE_CONTAINER_TYPE Text Field (`Expected Container / Tube`, set only from the lab-approved SOP/kit instructions; do not guess colors) · Client **[DA]** show both only when SAMPLE_REQUIRED = Y (hide and clear both when N)
 - **Sub-region Lab Parameters** (Condition `:P921_SERVICE_ID IS NOT NULL`): IG `HMS_LAB_PARAMETER WHERE SERVICE_ID=:P921_SERVICE_ID` (PARAMETER_CODE, NAME, UNIT, RESULT_TYPE select NUMERIC/TEXT/OPTION/MEMO, GROUP_NAME, DISPLAY_ORDER)
 - **Page 922 Reference Range** (modal, IG): open from parameter row link → `HMS_LAB_REFERENCE_RANGE WHERE PARAMETER_ID=:P922_PARAMETER_ID` (GENDER select MALE/FEMALE/ALL, AGE_FROM_DAYS, AGE_TO_DAYS, MIN, MAX, CRITICAL_LOW/HIGH, NORMAL_TEXT)
 

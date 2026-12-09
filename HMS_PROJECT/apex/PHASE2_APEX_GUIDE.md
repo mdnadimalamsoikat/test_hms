@@ -381,7 +381,7 @@ Step 1 form `HMS_DISCHARGE_SUMMARY` (diagnosis, treatment, advice, medication, f
 
 | Page | Design | Logic |
 |---|---|---|
-| **50 Order Entry** | Patient LOV, Source, Priority (pill), Ref doctor, **Shuttle** tests (VW_LOV_SERVICE, category facet), total Tk DA | `l_id := PKG_LAB.create_order(:G_BRANCH_ID,:P50_PATIENT_ID,:P50_SOURCE,NULL,:P50_ADMISSION_ID,:P50_DOCTOR,:P50_PRIORITY,:P50_NOTES,l_no); PKG_LAB.add_tests(l_id,:P50_TESTS);` → bill 71 |
+| **50 Order Entry** | One patient per order; searchable Popup LOV auto-adds to a removable `APEX_COLLECTION` basket; basket shows rate, specimen, and configured tube. Lab only; radiology needs its own workflow. | Create order, loop `P50_LAB_CART` service IDs and call `PKG_LAB.add_test` per line → bill 71 |
 | **51 Sample Collection** | IR `VW_LAB_PENDING WHERE ITEM_STATUS='ORDERED'`, row button *Collect* | Ajax/Process `:P51_SAMPLE_NO := PKG_LAB.collect_sample(:P51_DTL_ID);` → barcode label print (`<svg>` via JS lib ba plain text) |
 | **54 Worklist** | Faceted: section, priority, status; STAT red | – |
 | **52 Result Entry** | Header (patient/test) + **Interactive Grid** on `VW_LAB_RESULT_ENTRY WHERE ORDER_DTL_ID=:P52_DTL_ID` (only RESULT_VALUE editable; FLAG colored H red/L blue) | IG *Custom PL/SQL* DML: `PKG_LAB.save_result(:ORDER_DTL_ID,:PARAMETER_ID,:RESULT_VALUE);` · Button *Verify* (AUTH_LAB_APPROVE) → `PKG_LAB.verify_test(:P52_DTL_ID);` |

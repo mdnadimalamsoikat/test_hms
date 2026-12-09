@@ -86,14 +86,26 @@ CREATE OR REPLACE PACKAGE BODY PKG_LAB AS
     PROCEDURE add_test (p_order_id IN NUMBER, p_service_id IN NUMBER, p_discount IN NUMBER DEFAULT 0) IS
         l_ord  HMS_INVESTIGATION_ORDER%ROWTYPE;
         l_svc  HMS_SERVICE_MASTER%ROWTYPE;
-        l_rate NUMBER;
-        l_bill NUMBER;
-        l_dtl  NUMBER;
+        l_rate            NUMBER;
+        l_patient_category HMS_PATIENT.PATIENT_CATEGORY%TYPE;
+        l_bill            NUMBER;
+        l_dtl             NUMBER;
     BEGIN
         SELECT * INTO l_ord FROM HMS_INVESTIGATION_ORDER WHERE ORDER_ID = p_order_id;
         SELECT * INTO l_svc FROM HMS_SERVICE_MASTER  WHERE SERVICE_ID = p_service_id;
-        l_rate := CASE WHEN l_ord.PRIORITY = 'STAT' THEN NVL(l_svc.EMERGENCY_CHARGE, l_svc.BASE_CHARGE)
-                       ELSE l_svc.BASE_CHARGE END;
+        SELECT NVL(PATIENT_CATEGORY, 'GENERAL')
+          INTO l_patient_category
+          FROM HMS_PATIENT
+         WHERE PATIENT_ID = l_ord.PATIENT_ID;
+
+        -- Use the same branch/category tariff resolver as billing; only fall back
+        -- to BASE_CHARGE (or EMERGENCY_CHARGE) when no effective tariff row exists.
+        l_rate := FN_GET_SERVICE_RATE(
+                      p_service_id,
+                      l_ord.BRANCH_ID,
+                      l_patient_category,
+                      CASE WHEN l_ord.PRIORITY = 'STAT' OR l_ord.ORDER_SOURCE = 'EMERGENCY'
+                           THEN 'Y' ELSE 'N' END);
 
         INSERT INTO HMS_INVESTIGATION_ORDER_DTL
                (ORDER_ID, SERVICE_ID, SERVICE_NAME, CHARGE_AMOUNT, DISCOUNT_AMOUNT, NET_AMOUNT)
@@ -133,20 +145,21 @@ CREATE OR REPLACE PACKAGE BODY PKG_LAB AS
         l_no     VARCHAR2(30);
         l_order  NUMBER;
         l_branch NUMBER;
-        l_type   VARCHAR2(50);
-        l_emp    NUMBER := emp_id;   -- private function SQL e chole na (PLS-00231)
+        l_type       VARCHAR2(50);
+        l_container  HMS_SERVICE_MASTER.SAMPLE_CONTAINER_TYPE%TYPE;
+        l_emp        NUMBER := emp_id;   -- private function SQL e chole na (PLS-00231)
     BEGIN
-        SELECT d.ORDER_ID, o.BRANCH_ID, NVL(p_sample_type, s.SAMPLE_TYPE)
-          INTO l_order, l_branch, l_type
+        SELECT d.ORDER_ID, o.BRANCH_ID, NVL(p_sample_type, s.SAMPLE_TYPE), s.SAMPLE_CONTAINER_TYPE
+          INTO l_order, l_branch, l_type, l_container
           FROM HMS_INVESTIGATION_ORDER_DTL d
           JOIN HMS_INVESTIGATION_ORDER o ON o.ORDER_ID = d.ORDER_ID
           JOIN HMS_SERVICE_MASTER s      ON s.SERVICE_ID = d.SERVICE_ID
          WHERE d.ORDER_DTL_ID = p_order_dtl_id;
 
         l_no := FN_GET_NEXT_NO(l_branch, 'SAMPLE');
-        INSERT INTO HMS_LAB_SAMPLE (SAMPLE_NO, ORDER_ID, ORDER_DTL_ID, SAMPLE_TYPE, COLLECTED_BY,
-                                    COLLECTION_TIME, SAMPLE_STATUS)
-        VALUES (l_no, l_order, p_order_dtl_id, l_type, l_emp, SYSTIMESTAMP, 'COLLECTED');
+        INSERT INTO HMS_LAB_SAMPLE (SAMPLE_NO, ORDER_ID, ORDER_DTL_ID, SAMPLE_TYPE, CONTAINER_TYPE,
+                                    COLLECTED_BY, COLLECTION_TIME, SAMPLE_STATUS)
+        VALUES (l_no, l_order, p_order_dtl_id, l_type, l_container, l_emp, SYSTIMESTAMP, 'COLLECTED');
 
         UPDATE HMS_INVESTIGATION_ORDER_DTL SET ITEM_STATUS = 'SAMPLE_COLLECTED'
          WHERE ORDER_DTL_ID = p_order_dtl_id AND ITEM_STATUS = 'ORDERED';
